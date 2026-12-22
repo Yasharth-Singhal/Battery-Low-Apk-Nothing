@@ -786,7 +786,14 @@ jobs:
           export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           sudo setfacl -m u:"$(id -un)":rw /dev/kvm || sudo chown "$(id -un)" /dev/kvm
           sdkmanager "emulator" "system-images;android-33;default;x86_64"
-          echo no | avdmanager create avd -n phone -k "system-images;android-33;default;x86_64" -d pixel_5
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n phone -p "$ANDROID_AVD_HOME/phone.avd" -k "system-images;android-33;default;x86_64" -d pixel_5
+          if [ ! -f "$ANDROID_AVD_HOME/phone.ini" ]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s/phone.avd\ntarget=android-33\n' "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/phone.ini"
+          fi
+          emulator -list-avds
           adb start-server
           emulator -avd phone -port 5554 -no-window -no-snapshot -noaudio -gpu swiftshader -no-boot-anim -no-metrics -no-skin -camera-back none -camera-front none -memory 2048 >emulator.log 2>&1 &
           ep=$!
