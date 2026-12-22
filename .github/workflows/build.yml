@@ -28,6 +28,7 @@ jobs:
             fs.writeFileSync(file, content);
           }
           save('settings.gradle', `pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
           rootProject.name = 'LastPercent'
           include ':app'
           `);
