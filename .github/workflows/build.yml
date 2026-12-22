@@ -315,13 +315,7 @@ jobs:
           gradle -p LastPercent :app:assembleDebug --no-daemon
           cp LastPercent/app/build/outputs/apk/debug/app-debug.apk LastPercent.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose LastPercent.apk
-          unzip -Z1 LastPercent.apk | grep -E 'res/(mipmap|drawable).*/(launcher|mark|status_battery).xml
-      - uses: actions/upload-artifact@v6
-        with:
-          name: LastPercent
-          path: LastPercent.apk
-          if-no-files-found: error
-          retention-days: 7 > icons.txt
+          unzip -Z1 LastPercent.apk | grep -E 'res/(mipmap|drawable).*/(launcher|mark|status_battery).xml' > icons.txt
           cat icons.txt
           for icon in launcher mark status_battery; do grep -q "/$icon.xml" icons.txt; done
           sha256sum LastPercent.apk
