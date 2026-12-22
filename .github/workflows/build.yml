@@ -1,0 +1,303 @@
+name: Last Percent APK
+on: [push, workflow_dispatch]
+permissions: {}
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+          cache-disabled: true
+      - name: Generate Android project
+        shell: bash
+        run: |
+          node - <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const root = path.resolve('LastPercent');
+          fs.mkdirSync(root);
+          function save(name, content) {
+            const file = path.join(root, name);
+            fs.mkdirSync(path.dirname(file), {recursive:true});
+            fs.writeFileSync(file, content);
+          }
+          save('settings.gradle', `pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          rootProject.name = 'LastPercent'
+          include ':app'
+          `);
+          save('app/build.gradle', `plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'dev.batteryalert.lastpercent'
+              compileSdk 35
+              defaultConfig {
+                  applicationId 'dev.batteryalert.lastpercent'
+                  minSdk 26
+                  targetSdk 35
+                  versionCode 3
+                  versionName '1.2'
+              }
+          }
+          `);
+          save('app/src/main/AndroidManifest.xml', `<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <uses-permission android:name="android.permission.VIBRATE"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+              <application android:label="Last Percent" android:allowBackup="false"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity android:name=".Main" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <receiver android:name=".Main$Admin" android:exported="true"
+                      android:permission="android.permission.BIND_DEVICE_ADMIN">
+                      <meta-data android:name="android.app.device_admin" android:resource="@xml/admin"/>
+                      <intent-filter>
+                          <action android:name="android.app.action.DEVICE_ADMIN_ENABLED"/>
+                      </intent-filter>
+                  </receiver>
+                  <receiver android:name=".Main$Choice" android:exported="false"/>
+                  <service android:name=".Main$Monitor" android:exported="false"
+                      android:foregroundServiceType="specialUse">
+                      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="User-enabled real-time low battery warnings before sudden power loss"/>
+                  </service>
+              </application>
+          </manifest>
+          `);
+          save('app/src/main/res/xml/admin.xml', `<device-admin xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-policies><force-lock/></uses-policies>
+          </device-admin>
+          `);
+          save('app/src/main/java/dev/batteryalert/lastpercent/Main.java', `package dev.batteryalert.lastpercent;
+
+          import android.app.*;
+          import android.app.admin.*;
+          import android.content.*;
+          import android.os.*;
+          import android.view.*;
+          import android.widget.*;
+          import android.graphics.Color;
+          import android.provider.Settings;
+
+          public class Main extends Activity {
+              static final String ALERT = "warnings", STATUS = "monitor";
+              static final String PERM = "android.permission.POST_NOTIFICATIONS";
+              TextView state;
+
+              static NotificationManager manager(Context c) {
+                  return c.getSystemService(NotificationManager.class);
+              }
+              static void channels(Context c) {
+                  NotificationChannel a = new NotificationChannel(ALERT,
+                      "Battery warnings", NotificationManager.IMPORTANCE_HIGH);
+                  a.enableVibration(true);
+                  manager(c).createNotificationChannel(a);
+                  manager(c).createNotificationChannel(new NotificationChannel(STATUS,
+                      "Monitor status", NotificationManager.IMPORTANCE_LOW));
+              }
+              static Notification.Builder message(Context c, String channel) {
+                  PendingIntent open = PendingIntent.getActivity(c, 0,
+                      new Intent(c, Main.class), PendingIntent.FLAG_IMMUTABLE);
+                  return new Notification.Builder(c, channel).setContentIntent(open)
+                      .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                      .setColor(0xffd63932);
+              }
+              public static class Admin extends DeviceAdminReceiver {}
+              static ComponentName admin(Context c) { return new ComponentName(c, Admin.class); }
+              static boolean ready(Context c) {
+                  DevicePolicyManager d = c.getSystemService(DevicePolicyManager.class);
+                  return d != null && d.isAdminActive(admin(c)) &&
+                      c.getSystemService(KeyguardManager.class).isDeviceSecure();
+              }
+              public static class Choice extends BroadcastReceiver {
+                  public void onReceive(Context c, Intent i) {
+                      if ("test".equals(i.getAction())) { manager(c).cancel(3); return; }
+                      manager(c).cancel(2);
+                      if (!"lock".equals(i.getAction()) || !ready(c)) return;
+                      Intent power = c.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                      if (power == null || power.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1) != 0) return;
+                      try { c.getSystemService(DevicePolicyManager.class).lockNow(); }
+                      catch (SecurityException e) {
+                          Toast.makeText(c, "Use the power button to lock", Toast.LENGTH_LONG).show();
+                      }
+                  }
+              }
+              static PendingIntent choice(Context c, String action) {
+                  return PendingIntent.getBroadcast(c, 0, new Intent(c, Choice.class).setAction(action),
+                      PendingIntent.FLAG_IMMUTABLE);
+              }
+              static Notification.Builder options(Context c, boolean test) {
+                  Notification.Builder n = message(c, ALERT)
+                      .addAction(0, "Keep using", choice(c, test ? "test" : "keep"));
+                  if (!test && ready(c)) n.addAction(0, "Lock now", choice(c, "lock"));
+                  return n;
+              }
+              static void warn(Context c, int pct, boolean test) {
+                  if (test || (pct > 1 && pct <= 3)) {
+                      manager(c).notify(test ? 3 : 2, options(c, test)
+                          .setContentTitle(test ? "Test • 30-second reminder" :
+                              pct + "% left • Plug in now")
+                          .setContentText(test ? "Test only. No shutdown scheduled." :
+                              "Save your work. Shutdown time unknown.")
+                          .setShowWhen(true).setUsesChronometer(true)
+                          .setChronometerCountDown(true)
+                          .setWhen(System.currentTimeMillis() + 30000L)
+                          .setTimeoutAfter(30000L).build());
+                      return;
+                  }
+                  manager(c).notify(2, options(c, false)
+                      .setContentTitle(pct + "% battery left")
+                      .setContentText("Plug in now. Your phone may shut down soon.")
+                      .setAutoCancel(true).setCategory(Notification.CATEGORY_SYSTEM).build());
+              }
+              LinearLayout box;
+              TextView label(String s, int size) {
+                  TextView v = new TextView(this);
+                  v.setText(s);
+                  v.setTextSize(size);
+                  v.setPadding(0, 20, 0, 24);
+                  box.addView(v);
+                  return v;
+              }
+              void button(String s, View.OnClickListener action) {
+                  Button b = new Button(this);
+                  b.setText(s);
+                  b.setAllCaps(false);
+                  b.setOnClickListener(action);
+                  box.addView(b, -1, -2);
+              }
+              public void onCreate(Bundle saved) {
+                  super.onCreate(saved);
+                  channels(this);
+                  ScrollView scroll = new ScrollView(this);
+                  box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  int pad = (int)(24 * getResources().getDisplayMetrics().density);
+                  box.setPadding(pad, pad * 3, pad, pad * 2);
+                  scroll.addView(box);
+                  setContentView(scroll);
+                  label("Last Percent", 32).setTextColor(Color.WHITE);
+                  state = label("", 21);
+                  label("At 5% you get a warning. At 3% a 30-second reminder starts. At 1% plug in immediately. The timer cannot predict shutdown. After a restart, open this app and start monitoring again.", 16);
+                  button("Start monitoring", v -> runAction(1));
+                  button("Test 30-second countdown", v -> runAction(2));
+                  button("Stop monitoring", v -> {
+                      stopService(new Intent(this, Monitor.class));
+                      manager(this).cancel(2);
+                      state.setText("Monitoring stopped");
+                  });
+                  label("Lock now is optional. It locks once with your phone PIN, pattern or password. Keep using dismisses the current alert. The timer never locks you out.", 15);
+                  button("Enable optional Lock now", v -> {
+                      if (!getSystemService(KeyguardManager.class).isDeviceSecure()) {
+                          state.setText("Set a secure Android screen lock first");
+                          return;
+                      }
+                      if (ready(this)) { state.setText("Lock now enabled"); return; }
+                      Intent enable = new Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
+                          .putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, admin(this))
+                          .putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                              "Only for Lock now on a real battery warning. No automatic lock.");
+                      if (enable.resolveActivity(getPackageManager()) != null) startActivity(enable);
+                      else state.setText("Use the phone power button to lock");
+                  });
+                  button("Disable Lock now", v -> {
+                      DevicePolicyManager d = getSystemService(DevicePolicyManager.class);
+                      if (d != null && d.isAdminActive(admin(this))) d.removeActiveAdmin(admin(this));
+                      state.setText("Lock now disabled");
+                  });
+                  button("Notification settings", v -> startActivity(
+                      new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                          .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())));
+              }
+              protected void onResume() {
+                  super.onResume();
+                  state.setText(Monitor.running ? "Monitoring active" : "Monitoring off");
+              }
+              void runAction(int action) {
+                  if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(PERM) != 0) {
+                      requestPermissions(new String[]{PERM}, action);
+                      return;
+                  }
+                  if (!manager(this).areNotificationsEnabled() ||
+                      manager(this).getNotificationChannel(ALERT).getImportance() == 0) {
+                      state.setText("Enable battery warnings in notification settings");
+                      return;
+                  }
+                  if (action == 2) warn(this, 0, true);
+                  else {
+                      startForegroundService(new Intent(this, Monitor.class));
+                      state.setText("Starting monitor…");
+                      state.postDelayed(() -> state.setText(Monitor.running ?
+                          "Monitoring active" : "Monitoring off"), 700);
+                  }
+              }
+              public void onRequestPermissionsResult(int id, String[] keys, int[] results) {
+                  super.onRequestPermissionsResult(id, keys, results);
+                  if (results.length > 0 && results[0] == 0) runAction(id);
+                  else Toast.makeText(this, "Allow notifications to receive alerts",
+                      Toast.LENGTH_LONG).show();
+              }
+              public static class Monitor extends Service {
+                  static boolean running;
+                  int last = 100;
+                  final BroadcastReceiver battery = new BroadcastReceiver() {
+                      public void onReceive(Context c, Intent i) {
+                          int level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                          int scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 0);
+                          if (level < 0 || scale <= 0) return;
+                          int pct = level * 100 / scale;
+                          if (i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0 || pct > 5) {
+                              last = 100;
+                              manager(c).cancel(2);
+                              return;
+                          }
+                          int threshold = pct <= 1 ? 1 : pct <= 3 ? 3 : 5;
+                          if (threshold < last) {
+                              warn(c, pct, false);
+                              last = threshold;
+                          }
+                      }
+                  };
+                  public void onCreate() {
+                      super.onCreate();
+                      channels(this);
+                      startForeground(1, message(this, STATUS).setOngoing(true)
+                          .setContentTitle("Battery monitor active")
+                          .setContentText("Tap to test or stop warnings").build());
+                      registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                      running = true;
+                  }
+                  public int onStartCommand(Intent i, int flags, int id) { return START_STICKY; }
+                  public IBinder onBind(Intent i) { return null; }
+                  public void onDestroy() {
+                      running = false;
+                      unregisterReceiver(battery);
+                      super.onDestroy();
+                  }
+              }
+          }
+          `);
+          console.log("Android project created in", root);
+          NODE
+      - name: Build and verify
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          gradle -p LastPercent :app:assembleDebug --no-daemon
+          cp LastPercent/app/build/outputs/apk/debug/app-debug.apk LastPercent.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose LastPercent.apk
+          sha256sum LastPercent.apk
+      - uses: actions/upload-artifact@v6
+        with:
+          name: LastPercent
+          path: LastPercent.apk
+          if-no-files-found: error
+          retention-days: 7
