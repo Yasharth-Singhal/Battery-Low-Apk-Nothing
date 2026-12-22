@@ -27,8 +27,8 @@ jobs:
             fs.mkdirSync(path.dirname(file), {recursive:true});
             fs.writeFileSync(file, content);
           }
-          save('settings.gradle', `pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          save('settings.gradle', `pluginManagement { repositories { google(); maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2/') }; mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2/') }; mavenCentral() } }
           rootProject.name = 'LastPercent'
           include ':app'
           `);
