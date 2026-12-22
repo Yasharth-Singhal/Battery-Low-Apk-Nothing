@@ -39,7 +39,7 @@ jobs:
               compileSdk 35
               defaultConfig {
                   applicationId 'dev.batteryalert.lastpercent'
-                  minSdk 26
+                  minSdk 33
                   targetSdk 35
                   versionCode 6
                   versionName '2.0'
@@ -486,7 +486,7 @@ jobs:
                   seconds = slider("Countdown","seconds",5,180,30," s");
                   ring = slider("Beep duration","ring",1,15,3," s");
                   volume = slider("Alert volume","volume",0,100,65,"%");
-                  label("Volume is relative to your notification volume. Silent mode and Do Not Disturb mute the beep. Sound stops by the end of the timer.",14);
+                  label("Volume is relative to your notification volume. Silent mode and Do Not Disturb mute the beep. Hindi prompts use the system speech engine.",14);
                   button("Choose custom sound",v->chooseSound());
                   button("Use default chime",v->sound(""));
                   label("Sliders apply on Save. Switches apply immediately. Tap a countdown notification for the full screen. History keeps the last 100 changes on this phone.",14);
@@ -723,6 +723,7 @@ jobs:
           curl --retry 3 -fsSL https://raw.githubusercontent.com/Nothing-Developer-Programme/GlyphMatrix-Developer-Kit/main/glyph-matrix-sdk-2.0.aar -o LastPercent/app/glyph.aar
           test "$(git hash-object LastPercent/app/glyph.aar)" = "6d24fb81b5a72240a92b66fba0dd400eb04b9aa3"
           unzip -p LastPercent/app/glyph.aar classes.jar > glyph.jar
+          javap -classpath glyph.jar com.nothing.ketchum.GlyphMatrixManager
           jar tf glyph.jar | grep -E 'Glyph(MatrixManager|[.])'
       - name: Build and verify
         run: |
