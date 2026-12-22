@@ -33,6 +33,7 @@ jobs:
           include ':app'
           `);
           save('app/build.gradle', `plugins { id 'com.android.application' version '8.7.3' }
+          dependencies { implementation files('glyph.aar') }
           android {
               namespace 'dev.batteryalert.lastpercent'
               compileSdk 35
@@ -40,8 +41,8 @@ jobs:
                   applicationId 'dev.batteryalert.lastpercent'
                   minSdk 26
                   targetSdk 35
-                  versionCode 5
-                  versionName '1.4'
+                  versionCode 6
+                  versionName '2.0'
               }
           }
           `);
@@ -50,8 +51,18 @@ jobs:
               <uses-permission android:name="android.permission.VIBRATE"/>
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+              <uses-permission android:name="com.nothing.ketchum.permission.ENABLE"/>
+              <queries>
+                  <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+                  <package android:name="com.nothing.thirdparty"/>
+              </queries>
               <application android:icon="@mipmap/launcher" android:roundIcon="@mipmap/launcher" android:label="Last Percent" android:allowBackup="false"
                   android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity android:name=".Main$Countdown" android:exported="false"/>
+                  <receiver android:name=".Main$Boot" android:exported="false">
+                      <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter>
+                  </receiver>
                   <activity android:name=".Main" android:exported="true">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN"/>
@@ -107,6 +118,166 @@ jobs:
               static final String ALERT = "warnings_v2", STATUS = "monitor";
               static final String PERM = "android.permission.POST_NOTIFICATIONS";
               TextView state;
+              static Main visible;
+              static final Handler handler=new Handler(Looper.getMainLooper());
+              static int active;
+              static long deadline;
+              static Runnable tick;
+              static void end(Context c,int id) {
+                  if(id==active || id==0){
+                      if(tick!=null) handler.removeCallbacks(tick);
+                      Matrix.close(); active=0; deadline=0;
+                  }
+                  silence(id);
+                  if(id==0){manager(c).cancel(2);manager(c).cancel(3);manager(c).cancel(4);}
+                  else manager(c).cancel(id);
+              }
+              static Intent screen(Context c,int id,long until,int pct) {
+                  return new Intent(c,Countdown.class).putExtra("id",id).putExtra("until",until)
+                      .putExtra("pct",pct).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+              }
+              static void begin(Context c,Notification.Builder n,int id,int seconds,int pct) {
+                  Context app=c.getApplicationContext();
+                  if(active!=0) end(c,active);
+                  active=id;
+                  long until=SystemClock.elapsedRealtime()+seconds*1000L;
+                  deadline=until;
+                  Intent intent=screen(c,id,until,pct);
+                  n.setContentIntent(PendingIntent.getActivity(c,100+id,intent,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE));
+                  tick=new Runnable(){public void run(){
+                      if(deadline!=until) return;
+                      long left=until-SystemClock.elapsedRealtime();
+                      if(left<=0){end(app,id);return;}
+                      Matrix.show(app,String.valueOf((left+999)/1000),id==3);
+                      handler.postDelayed(this,Math.min(1000,left));
+                  }};
+                  tick.run();
+                  if(visible!=null) visible.startActivity(intent);
+              }
+              public static class Countdown extends Activity {
+                  long until; int id;
+                  TextView clock;
+                  final Runnable pulse=new Runnable(){public void run(){
+                      long t=until-SystemClock.elapsedRealtime();
+                      if(t<=0 || deadline!=until || active!=id){finish();return;}
+                      long s=(t+999)/1000;
+                      clock.setText(String.format(java.util.Locale.US,"%02d:%02d",s/60,s%60));
+                      handler.postDelayed(this,200);
+                  }};
+                  TextView line(LinearLayout b,String title,int size,int color){
+                      TextView v=new TextView(this); v.setText(title); v.setGravity(Gravity.CENTER);
+                      v.setTextSize(size); v.setTextColor(color); v.setPadding(12,20,12,20); b.addView(v,-1,-2);return v;
+                  }
+                  public void onCreate(Bundle b){
+                      super.onCreate(b);
+                      id=getIntent().getIntExtra("id",0); until=getIntent().getLongExtra("until",0);
+                      if(id==0||deadline!=until){finish();return;}
+                      LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
+                      root.setGravity(Gravity.CENTER); root.setBackgroundColor(Color.BLACK);
+                      int p=(int)(24*getResources().getDisplayMetrics().density);root.setPadding(p,p*2,p,p*2);
+                      ScrollView sv=new ScrollView(this);sv.setFillViewport(true);sv.addView(root);setContentView(sv);
+                      ImageView icon=new ImageView(this);icon.setImageResource(R.drawable.mark);root.addView(icon,-1,3*p);
+                      line(root,id==3?"COUNTDOWN TEST":getIntent().getIntExtra("pct",0)+"% BATTERY LEFT",18,Color.WHITE);
+                      clock=line(root,"",65,0xffff534c);
+                      line(root,id==3?"Preview only. No shutdown or automatic lock.":"Plug in now. This timer cannot predict shutdown.",17,Color.LTGRAY);
+                      Button dismiss=new Button(this); dismiss.setText(id==3?"End test":"Keep using");
+                      dismiss.setOnClickListener(v->{end(this,id);finish();});root.addView(dismiss,-1,-2);
+                      if(id==2 && ready(this)){
+                          Button lock=new Button(this);lock.setText("Lock now");
+                          lock.setOnClickListener(v->{ new Choice().onReceive(this,new Intent("lock"));finish();});root.addView(lock,-1,-2);
+                      }
+                      pulse.run();
+                  }
+                  protected void onDestroy(){handler.removeCallbacks(pulse);super.onDestroy();}
+              }
+              public static class Boot extends BroadcastReceiver {
+                  public void onReceive(Context c,Intent i){
+                      if(Intent.ACTION_BOOT_COMPLETED.equals(i.getAction()) && prefs(c).getBoolean("boot",true)
+                          && prefs(c).getBoolean("enabled",false) && manager(c).areNotificationsEnabled()){
+                          try {c.startForegroundService(new Intent(c,Monitor.class));}
+                          catch(RuntimeException e){manager(c).notify(5,message(c,STATUS).setContentTitle("Tap to restart monitoring").setAutoCancel(true).build());}
+                      }
+                  }
+              }
+              void option(String key,String text,boolean value){
+                  Switch sw=new Switch(this);sw.setText(text);sw.setTextSize(16);sw.setPadding(0,dp(12),0,dp(12));
+                  sw.setChecked(prefs(this).getBoolean(key,value));
+                  sw.setOnCheckedChangeListener((b,v)->{
+                      prefs(this).edit().putBoolean(key,v).apply();
+                      if(key.equals("glyph")&&!v)Matrix.close();
+                      if(key.equals("charge")&&!v)end(this,4);
+                  });box.addView(sw,-1,-2);
+              }
+              void chooseSound(){
+                  Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*")
+                      .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                  try{startActivityForResult(pick,21);}catch(Exception e){state.setText("No audio picker available");}
+              }
+              protected void onActivityResult(int code,int result,Intent data){
+                  super.onActivityResult(code,result,data);
+                  if(code==21 && result==RESULT_OK && data!=null && data.getData()!=null){
+                      android.net.Uri uri=data.getData();
+                      try{
+                          getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                          sound(uri.toString());
+                      }catch(Exception e){state.setText("Choose a local audio file");}
+                  }
+              }
+              void sound(String uri){
+                  String old=prefs(this).getString("audio","");
+                  if(!old.isEmpty()&&!old.equals(uri))try{getContentResolver().releasePersistableUriPermission(android.net.Uri.parse(old),1);}catch(Exception ignored){}
+                  prefs(this).edit().putString("audio",uri).apply();
+                  state.setText(uri.isEmpty()?"Default chime selected":"Custom audio selected");
+              }
+              static android.speech.tts.TextToSpeech voice;
+              static int voiceId;
+              static void stopVoice(){
+                  if(voice!=null){voice.stop();voice.shutdown();voice=null;}
+              }
+              static void speak(Context c,int id,int volume){
+                  stopVoice();voiceId=id;
+                  final android.speech.tts.TextToSpeech[] ref=new android.speech.tts.TextToSpeech[1];
+                  ref[0]=new android.speech.tts.TextToSpeech(c.getApplicationContext(),status->handler.post(()->{
+                      if(voice!=ref[0]||voice==null)return;
+                      if(status==0 && voice.getVoices()!=null)for(android.speech.tts.Voice v:voice.getVoices()){
+                          if("hi".equals(v.getLocale().getLanguage())&&!v.isNetworkConnectionRequired() && voice.setVoice(v)==0){
+                              voice.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build());
+                              Bundle args=new Bundle();args.putFloat("volume",volume/100f);
+                              voice.speak(id==4?"चार्जिंग लक्ष्य पूरा हुआ।":id==3?"यह बैटरी अलर्ट का टेस्ट है।":"बैटरी कम है। चार्जर लगाएँ।",0,args,"battery");
+                              return;
+                          }
+                      }
+                      if(id==3)Toast.makeText(c,"Install an offline Hindi voice in Android speech settings",Toast.LENGTH_LONG).show();
+                  }));
+                  voice=ref[0];handler.postDelayed(()->{if(voice==ref[0])stopVoice();},6500);
+              }
+              static String reading(Intent i,int pct){
+                  int temp=i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,-999);
+                  return pct+"%   •   "+(i.getIntExtra(BatteryManager.EXTRA_PLUGGED,0)!=0?"Plugged in":"On battery")
+                      +(temp==-999?"":"   •   "+(temp/10f)+" °C");
+              }
+              static TextView live;
+              static void record(Context c,Intent i,int pct){
+                  String text=reading(i,pct);
+                  if(live!=null)live.setText(text);
+                  SharedPreferences p=prefs(c);
+                  boolean plugged=i.getIntExtra(BatteryManager.EXTRA_PLUGGED,0)!=0;
+                  if(get(c,"lastPct",-1)==pct && p.getBoolean("plugged",false)==plugged)return;
+                  String time=new java.text.SimpleDateFormat("dd MMM HH:mm",java.util.Locale.getDefault()).format(new java.util.Date());
+                  String[] old=p.getString("history","").split(";");
+                  StringBuilder log=new StringBuilder(time+"   "+text);
+                  for(int n=0;n<Math.min(99,old.length);n++)if(!old[n].isEmpty())log.append(";").append(old[n]);
+                  p.edit().putString("history",log.toString()).putInt("lastPct",pct).putBoolean("plugged",plugged).apply();
+              }
+              void history(){
+                  String[] rows=prefs(this).getString("history","No readings yet").split(";");
+                  new AlertDialog.Builder(this).setTitle("Battery history • latest first").setItems(rows,null)
+                      .setPositiveButton("Close",null).setNeutralButton("Clear history",(d,w)->prefs(this).edit()
+                      .remove("history").remove("lastPct").apply()).show();
+              }
+              TextView readingView;
+              SeekBar target;
+
 
               static NotificationManager manager(Context c) {
                   return c.getSystemService(NotificationManager.class);
@@ -136,9 +307,9 @@ jobs:
               }
               public static class Choice extends BroadcastReceiver {
                   public void onReceive(Context c, Intent i) {
-                      if ("test".equals(i.getAction())) { silence(3); manager(c).cancel(3); return; }
-                      silence(2);
-                      manager(c).cancel(2);
+                      if ("test".equals(i.getAction())) { end(c,3);return; }
+                      if("charged".equals(i.getAction())){end(c,4);return;}
+                      end(c,2);
                       if (!"lock".equals(i.getAction()) || !ready(c)) return;
                       Intent power = c.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
                       if (power == null || power.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1) != 0) return;
@@ -167,6 +338,7 @@ jobs:
               static MediaPlayer tone;
               static int playing;
               static void silence(int id) {
+                  if(id==0||voiceId==id)stopVoice();
                   if (tone != null && (id == 0 || id == playing)) {
                       tone.release();
                       tone = null;
@@ -186,15 +358,19 @@ jobs:
                       AudioAttributes attr = new AudioAttributes.Builder()
                           .setUsage(AudioAttributes.USAGE_NOTIFICATION)
                           .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build();
-                      MediaPlayer p = MediaPlayer.create(c, R.raw.chime, attr, AudioManager.AUDIO_SESSION_ID_GENERATE);
+                      MediaPlayer custom=null;
+                      String uri=prefs(c).getString("audio","");
+                      if(!uri.isEmpty())try{custom=MediaPlayer.create(c,android.net.Uri.parse(uri),null,attr,0);}catch(Exception ignored){}
+                      MediaPlayer p=custom!=null?custom:MediaPlayer.create(c,R.raw.chime,attr,0);
+                      if(prefs(c).getBoolean("hindi",false))speak(c,id,volume);
                       if (p == null) return;
                       tone = p;
                       playing = id;
                       p.setVolume(volume / 100f, volume / 100f);
-                      p.setOnCompletionListener(m -> { if (tone == m) silence(id); });
+                      p.setOnCompletionListener(m -> { if(tone==m){tone=null;m.release();} });
                       p.start();
                       new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                          if (tone == p) silence(id);
+                          if(tone==p){tone=null;p.release();}
                       }, seconds * 1000L);
                   } catch (RuntimeException e) { silence(id); }
               }
@@ -214,7 +390,9 @@ jobs:
                       n.setContentTitle(pct + "% battery left")
                           .setContentText(stage == 3 ? "Plug in now. Your phone may shut down soon." : "Find a charger soon.");
                   }
-                  if (!test) { manager(c).cancel(3); silence(3); }
+                  if(test && active==2)return;
+                  if(!test){end(c,3);end(c,2);}
+                  if(test||stage==2)begin(c,n,id,seconds,pct);
                   manager(c).notify(id, n.build());
                   play(c, id, Math.min(seconds, get(c,"ring",3)), get(c,"volume",65));
               }
@@ -248,7 +426,7 @@ jobs:
                       return false;
                   }
                   boolean changed = a!=get(this,"early",5) || b!=get(this,"timer",3) || d!=get(this,"critical",1);
-                  prefs(this).edit().putInt("early",a).putInt("timer",b).putInt("critical",d)
+                  prefs(this).edit().putInt("target",target.getProgress()).putInt("early",a).putInt("timer",b).putInt("critical",d)
                       .putInt("seconds",seconds.getProgress()).putInt("volume",volume.getProgress())
                       .putInt("ring",ring.getProgress()).apply();
                   if (changed && Monitor.running)
@@ -292,6 +470,14 @@ jobs:
                   state = label("", 17);
                   state.setGravity(Gravity.CENTER);
                   state.setTextColor(0xffff716b);
+                  readingView=label("",15);
+                  readingView.setGravity(Gravity.CENTER);
+                  button("Battery history",v->history());
+                  option("boot","Resume monitoring after reboot",true);
+                  option("glyph","Glyph Matrix countdown • Phone (3)",true);
+                  option("hindi","Hindi voice • offline voice required",false);
+                  option("charge","Charging target notification",true);
+                  target=slider("Charge target","target",50,100,80,"%");
                   label("BATTERY ALERTS",14).setTextColor(0xffff716b);
                   early = slider("Early warning","early",3,50,5,"%");
                   timer = slider("Start countdown","timer",2,49,3,"%");
@@ -301,17 +487,20 @@ jobs:
                   ring = slider("Beep duration","ring",1,15,3," s");
                   volume = slider("Alert volume","volume",0,100,65,"%");
                   label("Volume is relative to your notification volume. Silent mode and Do Not Disturb mute the beep. Sound stops by the end of the timer.",14);
+                  button("Choose custom sound",v->chooseSound());
+                  button("Use default chime",v->sound(""));
+                  label("Sliders apply on Save. Switches apply immediately. Tap a countdown notification for the full screen. History keeps the last 100 changes on this phone.",14);
                   button("Save & start monitoring", v -> { if (saveSettings()) runAction(1); });
                   button("Save & test countdown", v -> { if (saveSettings()) runAction(2); });
-                  button("End test", v -> { silence(3); manager(this).cancel(3); });
+                  button("End test", v -> { end(this,3); });
                   button("Restore defaults", v -> {
-                      early.setProgress(5); timer.setProgress(3); critical.setProgress(1);
+                      target.setProgress(80);early.setProgress(5); timer.setProgress(3); critical.setProgress(1);
                       seconds.setProgress(30); ring.setProgress(3); volume.setProgress(65);
                       Toast.makeText(this,"Tap Save to apply defaults",Toast.LENGTH_SHORT).show();
                   });
-                  label("The countdown is a reminder. It cannot predict shutdown. After restarting your phone, start monitoring again.",14);
+                  label("The countdown is a reminder. It cannot predict shutdown. If Android blocks auto-start, reopen the app.",14);
                   button("Stop monitoring", v -> {
-                      silence(0);
+                      prefs(this).edit().putBoolean("enabled",false).apply();end(this,0);
                       manager(this).cancel(3);
                       stopService(new Intent(this, Monitor.class));
                       manager(this).cancel(2);
@@ -340,8 +529,12 @@ jobs:
                       new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                           .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())));
               }
+              protected void onPause(){if(visible==this){visible=null;live=null;}super.onPause();}
               protected void onResume() {
                   super.onResume();
+                  visible=this;live=readingView;
+                  Intent b=registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                  if(b!=null)readingView.setText(reading(b,100*b.getIntExtra("level",0)/Math.max(1,b.getIntExtra("scale",100))));
                   state.setText(Monitor.running ? "Monitoring active" : "Monitoring off");
               }
               void runAction(int action) {
@@ -356,7 +549,8 @@ jobs:
                   }
                   if (action == 2) warn(this, 0, 2, true);
                   else {
-                      startForegroundService(new Intent(this, Monitor.class));
+                      prefs(this).edit().putBoolean("enabled",true).apply();
+                      startForegroundService(new Intent(this,Monitor.class).setAction("check"));
                       state.setText("Starting monitor…");
                       state.postDelayed(() -> state.setText(Monitor.running ?
                           "Monitoring active" : "Monitoring off"), 700);
@@ -370,6 +564,7 @@ jobs:
               }
               public static class Monitor extends Service {
                   static boolean running;
+                  int reached;
                   Levels levels = new Levels();
                   final BroadcastReceiver battery = new BroadcastReceiver() {
                       public void onReceive(Context c, Intent i) {
@@ -377,10 +572,20 @@ jobs:
                           int scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 0);
                           if (level < 0 || scale <= 0) return;
                           int pct = level * 100 / scale;
+                          record(c,i,pct);
+                          boolean connected=i.getIntExtra(BatteryManager.EXTRA_PLUGGED,0)!=0;
+                          int goal=get(c,"target",80);
+                          if(!connected||!prefs(c).getBoolean("charge",true)){reached=0;end(c,4);}
+                          else if(pct>=goal && reached!=goal){
+                              reached=goal;
+                              manager(c).notify(4,message(c,ALERT).setContentTitle("Charge target reached • "+pct+"%")
+                                  .setContentText("You can unplug now.").setDeleteIntent(choice(c,"charged")).setAutoCancel(true).build());
+                              play(c,4,get(c,"ring",3),get(c,"volume",65));
+                          }
                           int stage = levels.next(Levels.stage(pct,
                               i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0,
                               get(c,"early",5),get(c,"timer",3),get(c,"critical",1)));
-                          if (stage == 0) { silence(2); manager(c).cancel(2); }
+                          if(stage==0)end(c,2);
                           if (stage > 0) warn(c,pct,stage,false);
                       }
                   };
@@ -394,8 +599,8 @@ jobs:
                       running = true;
                   }
                   public int onStartCommand(Intent i, int flags, int id) {
-                      if (i != null && "refresh".equals(i.getAction())) {
-                          levels = new Levels();
+                      if(i!=null){
+                          if("refresh".equals(i.getAction()))levels=new Levels();
                           Intent now = registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
                           if (now != null) battery.onReceive(this,now);
                       }
@@ -403,7 +608,7 @@ jobs:
                   }
                   public IBinder onBind(Intent i) { return null; }
                   public void onDestroy() {
-                      silence(2);
+                      end(this,2);
                       running = false;
                       unregisterReceiver(battery);
                       super.onDestroy();
@@ -452,12 +657,73 @@ jobs:
                   System.out.println("Battery checks passed");
               }
           }`);
+          save('app/src/main/java/dev/batteryalert/lastpercent/Matrix.java',`package dev.batteryalert.lastpercent;
+          import android.content.*;
+          import android.os.*;
+          import android.widget.Toast;
+          import com.nothing.ketchum.*;
+
+          final class Matrix {
+              static GlyphMatrixManager gm;
+              static boolean bound;
+              static String number;
+              static boolean demo;
+              static Context app;
+              static void show(Context c, String s, boolean test) {
+                  if (!Main.prefs(c).getBoolean("glyph",false)) return;
+                  app=c.getApplicationContext(); number=s; demo=test;
+                  try {
+                      if(gm!=null) { if(bound) draw(); return; }
+                      final GlyphMatrixManager m=GlyphMatrixManager.getInstance(app);
+                      gm=m;
+                      m.init(new GlyphMatrixManager.Callback(){
+                          public void onServiceConnected(ComponentName n) {
+                              if(gm!=m) return;
+                              try { m.register(Glyph.DEVICE_23112); bound=true; draw(); }
+                              catch(Exception | LinkageError e){ fail(); }
+                          }
+                          public void onServiceDisconnected(ComponentName n){ if(gm==m) bound=false; }
+                      });
+                      new Handler(Looper.getMainLooper()).postDelayed(()->{if(gm==m&&!bound) fail();},3000);
+                  } catch(Exception | LinkageError e){ fail(); }
+              }
+              static void fail(){
+                  if(demo) Toast.makeText(app,"Glyph unavailable. Check Nothing OS and Glyph settings.",Toast.LENGTH_LONG).show();
+                  close();
+              }
+              static void draw() throws Exception {
+                  int[] pixels=new int[625];
+                  int[] digits={0x7b6f,0x2492,0x73e7,0x73cf,0x5bc9,0x79cf,0x79ef,0x7249,0x7bef,0x7bcf};
+                  int x0=(25-(number.length()*8-2))/2;
+                  for(int i=0;i<number.length();i++){
+                      int bits=digits[number.charAt(i)-48];
+                      for(int k=0;k<15;k++) if((bits&(1<<(14-k)))!=0)
+                          for(int y=0;y<2;y++) for(int x=0;x<2;x++)
+                              pixels[(7+2*(k/3)+y)*25+x0+i*8+2*(k%3)+x]=255;
+                  }
+                  gm.setAppMatrixFrame(pixels);
+              }
+              static void close(){
+                  GlyphMatrixManager m=gm; gm=null;
+                  if(m!=null){
+                      try{if(bound)m.closeAppMatrix();}catch(Exception | LinkageError ignored){}
+                      try{m.unInit();}catch(Exception | LinkageError ignored){}
+                  }
+                  bound=false;
+              }
+          }`);
           console.log("Android project created in", root);
           NODE
       - name: Test battery transitions
         run: |
           javac -d . LastPercent/app/src/main/java/dev/batteryalert/lastpercent/Levels.java LastPercent/Test.java
           java dev.batteryalert.lastpercent.Test
+      - name: Verify official Nothing Glyph Matrix library
+        run: |
+          curl --retry 3 -fsSL https://raw.githubusercontent.com/Nothing-Developer-Programme/GlyphMatrix-Developer-Kit/main/glyph-matrix-sdk-2.0.aar -o LastPercent/app/glyph.aar
+          test "$(git hash-object LastPercent/app/glyph.aar)" = "6d24fb81b5a72240a92b66fba0dd400eb04b9aa3"
+          unzip -p LastPercent/app/glyph.aar classes.jar > glyph.jar
+          jar tf glyph.jar | grep -E 'Glyph(MatrixManager|[.])'
       - name: Build and verify
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
@@ -468,6 +734,8 @@ jobs:
           cat icons.txt
           for icon in launcher mark status_battery; do grep -q "/$icon.xml" icons.txt; done
           unzip -Z1 LastPercent.apk | grep 'res/raw/chime.wav'
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions LastPercent.apk | tee permissions.txt
+          if grep -E 'android.permission.(INTERNET|READ_CONTACTS|READ_SMS|CAMERA|RECORD_AUDIO|ACCESS_FINE_LOCATION)' permissions.txt; then exit 1; fi
           sha256sum LastPercent.apk
       - uses: actions/upload-artifact@v6
         with:
