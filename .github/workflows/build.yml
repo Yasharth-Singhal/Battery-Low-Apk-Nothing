@@ -41,8 +41,8 @@ jobs:
                   applicationId 'dev.batteryalert.lastpercent'
                   minSdk 33
                   targetSdk 35
-                  versionCode 6
-                  versionName '2.0'
+                  versionCode 7
+                  versionName '2.1'
               }
           }
           `);
@@ -54,7 +54,6 @@ jobs:
               <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
               <uses-permission android:name="com.nothing.ketchum.permission.ENABLE"/>
               <queries>
-                  <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
                   <package android:name="com.nothing.thirdparty"/>
               </queries>
               <application android:icon="@mipmap/launcher" android:roundIcon="@mipmap/launcher" android:label="Last Percent" android:allowBackup="false"
@@ -179,13 +178,9 @@ jobs:
                       ImageView icon=new ImageView(this);icon.setImageResource(R.drawable.mark);root.addView(icon,-1,3*p);
                       line(root,id==3?"COUNTDOWN TEST":getIntent().getIntExtra("pct",0)+"% BATTERY LEFT",18,Color.WHITE);
                       clock=line(root,"",65,0xffff534c);
-                      line(root,id==3?"Preview only. No shutdown or automatic lock.":"Plug in now. This timer cannot predict shutdown.",17,Color.LTGRAY);
-                      Button dismiss=new Button(this); dismiss.setText(id==3?"End test":"Keep using");
+                      line(root,id==3?"Test only. Emergency exits without calling.":"Plug in now. Emergency exits without calling.",17,Color.LTGRAY);
+                      Button dismiss=new Button(this); dismiss.setText("Emergency"); dismiss.setAllCaps(false); dismiss.setTextColor(Color.WHITE); dismiss.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xffb92125));
                       dismiss.setOnClickListener(v->{end(this,id);finish();});root.addView(dismiss,-1,-2);
-                      if(id==2 && ready(this)){
-                          Button lock=new Button(this);lock.setText("Lock now");
-                          lock.setOnClickListener(v->{ new Choice().onReceive(this,new Intent("lock"));finish();});root.addView(lock,-1,-2);
-                      }
                       pulse.run();
                   }
                   protected void onDestroy(){handler.removeCallbacks(pulse);super.onDestroy();}
@@ -228,28 +223,6 @@ jobs:
                   if(!old.isEmpty()&&!old.equals(uri))try{getContentResolver().releasePersistableUriPermission(android.net.Uri.parse(old),1);}catch(Exception ignored){}
                   prefs(this).edit().putString("audio",uri).apply();
                   state.setText(uri.isEmpty()?"Default chime selected":"Custom audio selected");
-              }
-              static android.speech.tts.TextToSpeech voice;
-              static int voiceId;
-              static void stopVoice(){
-                  if(voice!=null){voice.stop();voice.shutdown();voice=null;}
-              }
-              static void speak(Context c,int id,int volume){
-                  stopVoice();voiceId=id;
-                  final android.speech.tts.TextToSpeech[] ref=new android.speech.tts.TextToSpeech[1];
-                  ref[0]=new android.speech.tts.TextToSpeech(c.getApplicationContext(),status->handler.post(()->{
-                      if(voice!=ref[0]||voice==null)return;
-                      if(status==0 && voice.getVoices()!=null)for(android.speech.tts.Voice v:voice.getVoices()){
-                          if("hi".equals(v.getLocale().getLanguage())&&!v.isNetworkConnectionRequired() && voice.setVoice(v)==0){
-                              voice.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build());
-                              Bundle args=new Bundle();args.putFloat("volume",volume/100f);
-                              voice.speak(id==4?"चार्जिंग लक्ष्य पूरा हुआ।":id==3?"यह बैटरी अलर्ट का टेस्ट है।":"बैटरी कम है। चार्जर लगाएँ।",0,args,"battery");
-                              return;
-                          }
-                      }
-                      if(id==3)Toast.makeText(c,"Install an offline Hindi voice in Android speech settings",Toast.LENGTH_LONG).show();
-                  }));
-                  voice=ref[0];handler.postDelayed(()->{if(voice==ref[0])stopVoice();},6500);
               }
               static String reading(Intent i,int pct){
                   int temp=i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,-999);
@@ -325,7 +298,7 @@ jobs:
               }
               static Notification.Builder options(Context c, boolean test) {
                   Notification.Builder n = message(c, ALERT)
-                      .addAction(0, "Keep using", choice(c, test ? "test" : "keep"));
+                      .addAction(0, "Emergency", choice(c, test ? "test" : "keep"));
                   if (!test && ready(c)) n.addAction(0, "Lock now", choice(c, "lock"));
                   return n;
               }
@@ -338,41 +311,77 @@ jobs:
               static MediaPlayer tone;
               static int playing;
               static void silence(int id) {
-                  if(id==0||voiceId==id)stopVoice();
+
                   if (tone != null && (id == 0 || id == playing)) {
                       tone.release();
                       tone = null;
                   }
               }
-              static void play(Context c, int id, int seconds, int volume) {
-                  if (id == 3 && tone != null && playing == 2) return;
+              static void note(Context c,String key,String text){
+                  prefs(c).edit().putString(key,text).apply();
+                  if(visible!=null) visible.diagnostics();
+              }
+              TextView results;
+              void diagnostics(){
+                  if(results==null)return;
+                  results.setText("Glyph  •  "+prefs(this).getString("rear","Not tested")+"\\nSound  •  "+prefs(this).getString("soundResult","Not tested"));
+              }
+              static void play(Context c, int id, int seconds, int volume){
+                  output(c,id,seconds,volume,true,prefs(c).getBoolean("hindi",true),false);
+              }
+              static void output(Context c,int id,int seconds,int volume,boolean beep,boolean hindi,boolean standalone){
+                  if(id==3 && active==2)return;
                   silence(0);
-                  AudioManager audio = c.getSystemService(AudioManager.class);
-                  NotificationChannel ch = manager(c).getNotificationChannel(ALERT);
-                  if (volume == 0 || ch == null || ch.getImportance() < 3 ||
-                      ch.getSound() != null || !manager(c).areNotificationsEnabled() ||
-                      audio.getRingerMode() != AudioManager.RINGER_MODE_NORMAL ||
-                      audio.getMode() != AudioManager.MODE_NORMAL ||
-                      manager(c).getCurrentInterruptionFilter() != NotificationManager.INTERRUPTION_FILTER_ALL) return;
-                  try {
-                      AudioAttributes attr = new AudioAttributes.Builder()
-                          .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-                          .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build();
-                      MediaPlayer custom=null;
+                  AudioManager a=c.getSystemService(AudioManager.class);
+                  boolean media=standalone||prefs(c).getBoolean("media",false);
+                  String route=media?"Media":"Notification";
+                  String error=null;
+                  if(volume==0)error="Raise app alert volume";
+                  else if(a.getMode()!=AudioManager.MODE_NORMAL)error="Call or communication mode active";
+                  else if(manager(c).getCurrentInterruptionFilter()!=NotificationManager.INTERRUPTION_FILTER_ALL)error="Check Do Not Disturb";
+                  else if(!standalone && a.getRingerMode()!=AudioManager.RINGER_MODE_NORMAL)error="Switch phone to Ring mode";
+                  else if(!standalone && (!manager(c).areNotificationsEnabled() || manager(c).getNotificationChannel(ALERT).getImportance()<3))error="Enable alerting for Battery warnings";
+                  else if(a.getStreamVolume(media?AudioManager.STREAM_MUSIC:AudioManager.STREAM_NOTIFICATION)==0)error=route+" volume is zero";
+                  if(error!=null){note(c,"soundResult",error);if(id==3)Toast.makeText(c,error,Toast.LENGTH_LONG).show();return;}
+                  AudioAttributes attr=new AudioAttributes.Builder().setUsage(media?AudioAttributes.USAGE_MEDIA:AudioAttributes.USAGE_NOTIFICATION)
+                      .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build();
+                  playing=id;
+                  Context app=c.getApplicationContext();
+                  note(c,"soundResult",route+" output requested • check Bluetooth if silent");
+                  Runnable after=()->{
+                      if(hindi) clip(app,id,id==4?R.raw.charged:id==3?R.raw.preview:R.raw.low,attr,volume,6500,false,null);
+                  };
+                  if(beep)clip(app,id,R.raw.chime,attr,volume,seconds*1000,!standalone,after);
+                  else after.run();
+              }
+              static void clip(Context c,int id,int res,AudioAttributes attr,int vol,int duration,boolean custom,Runnable after){
+                  try{
                       String uri=prefs(c).getString("audio","");
-                      if(!uri.isEmpty())try{custom=MediaPlayer.create(c,android.net.Uri.parse(uri),null,attr,0);}catch(Exception ignored){}
-                      MediaPlayer p=custom!=null?custom:MediaPlayer.create(c,R.raw.chime,attr,0);
-                      if(prefs(c).getBoolean("hindi",false))speak(c,id,volume);
-                      if (p == null) return;
-                      tone = p;
-                      playing = id;
-                      p.setVolume(volume / 100f, volume / 100f);
-                      p.setOnCompletionListener(m -> { if(tone==m){tone=null;m.release();} });
+                      MediaPlayer file=null;
+                      if(custom&&!uri.isEmpty())try{file=MediaPlayer.create(c,android.net.Uri.parse(uri),null,attr,0);}catch(Exception ignored){}
+                      MediaPlayer p=file!=null?file:MediaPlayer.create(c,res,attr,0);
+                      if(p==null)throw new IllegalStateException();
+                      tone=p;
+                      float gain=vol/100f;
+                      p.setVolume(gain,gain);
+                      Runnable done=()->{
+                          if(tone!=p)return;
+                          tone=null;p.release();
+                          if(after!=null)after.run();
+                      };
+                      p.setOnCompletionListener(m->done.run());
+                      p.setOnErrorListener((m,w,e)->{note(c,"soundResult","Playback error "+w);done.run();return true;});
                       p.start();
-                      new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                          if(tone==p){tone=null;p.release();}
-                      }, seconds * 1000L);
-                  } catch (RuntimeException e) { silence(id); }
+                      handler.postDelayed(done,duration);
+                  }catch(RuntimeException ex){
+                      silence(id);
+                      note(c,"soundResult","Playback failed • "+ex.getClass().getSimpleName());
+                      if(after!=null)after.run();
+                  }
+              }
+              void probe(boolean speech){
+                  if(active!=0){Toast.makeText(this,"End the countdown first",Toast.LENGTH_SHORT).show();return;}
+                  output(this,3,2,volume.getProgress(),!speech,speech,true);
               }
               static void warn(Context c, int pct, int stage, boolean test) {
                   int id = test ? 3 : 2;
@@ -382,7 +391,7 @@ jobs:
                       .setCategory(Notification.CATEGORY_REMINDER);
                   if (test || stage == 2) {
                       n.setContentTitle(test ? "Test • " + seconds + " seconds" : pct + "% left • Plug in now")
-                          .setContentText(test ? "Preview only. Tap Keep using to stop." : "Save your work. Shutdown time unknown.")
+                          .setContentText(test ? "Preview only. Tap Emergency to exit." : "Save your work. Shutdown time unknown.")
                           .setShowWhen(true).setUsesChronometer(true).setChronometerCountDown(true)
                           .setWhen(System.currentTimeMillis() + seconds * 1000L)
                           .setTimeoutAfter(seconds * 1000L);
@@ -394,7 +403,7 @@ jobs:
                   if(!test){end(c,3);end(c,2);}
                   if(test||stage==2)begin(c,n,id,seconds,pct);
                   manager(c).notify(id, n.build());
-                  play(c, id, Math.min(seconds, get(c,"ring",3)), get(c,"volume",65));
+                  play(c, id, Math.min(prefs(c).getBoolean("hindi",true)?Math.max(1,seconds-4):seconds, get(c,"ring",3)), get(c,"volume",65));
               }
               int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
               SeekBar slider(String title, String key, int min, int max, int start, String unit) {
@@ -472,10 +481,27 @@ jobs:
                   state.setTextColor(0xffff716b);
                   readingView=label("",15);
                   readingView.setGravity(Gravity.CENTER);
+                  button("Test countdown",v->{if(saveSettings())runAction(2);});
+                  label("QUICK CHECKS  •  MEDIA VOLUME",14).setTextColor(0xffff716b);
+                  button("Test beep",v->probe(false));
+                  button("Test Hindi voice",v->probe(true));
+                  button("Test Glyph • 10 seconds",v->{
+                      if(active!=0)return;
+                      if(!prefs(this).getBoolean("glyph",true)){note(this,"rear","Turn on Glyph countdown below");return;}
+                      active=3;deadline=SystemClock.elapsedRealtime()+10000;
+                      tick=new Runnable(){public void run(){
+                          long left=deadline-SystemClock.elapsedRealtime();
+                          if(left<=0){end(Main.this,3);return;}
+                          Matrix.show(Main.this,String.valueOf((left+999)/1000),true);
+                          handler.postDelayed(this,Math.min(1000,left));
+                      }};tick.run();
+                  });
+                  results=label("",14);diagnostics();
                   button("Battery history",v->history());
                   option("boot","Resume monitoring after reboot",true);
                   option("glyph","Glyph Matrix countdown • Phone (3)",true);
-                  option("hindi","Hindi voice • offline voice required",false);
+                  option("hindi","Hindi voice • included offline",true);
+                  option("media","Use media volume for alerts",false);
                   option("charge","Charging target notification",true);
                   target=slider("Charge target","target",50,100,80,"%");
                   label("BATTERY ALERTS",14).setTextColor(0xffff716b);
@@ -486,7 +512,7 @@ jobs:
                   seconds = slider("Countdown","seconds",5,180,30," s");
                   ring = slider("Beep duration","ring",1,15,3," s");
                   volume = slider("Alert volume","volume",0,100,65,"%");
-                  label("Volume is relative to your notification volume. Silent mode and Do Not Disturb mute the beep. Hindi prompts use the system speech engine.",14);
+                  label("Alerts respect Silent and Do Not Disturb. Hindi plays after the beep. Choose a shorter beep than the countdown.",14);
                   button("Choose custom sound",v->chooseSound());
                   button("Use default chime",v->sound(""));
                   label("Sliders apply on Save. Switches apply immediately. Tap a countdown notification for the full screen. History keeps the last 100 changes on this phone.",14);
@@ -506,7 +532,7 @@ jobs:
                       manager(this).cancel(2);
                       state.setText("Monitoring stopped");
                   });
-                  label("Lock now is optional. It locks once with your phone PIN, pattern or password. Keep using dismisses the current alert. The timer never locks you out.", 15);
+                  label("Lock now is optional. It locks once with your phone PIN, pattern or password. Emergency dismisses the current alert. The timer never locks you out.", 15);
                   button("Enable optional Lock now", v -> {
                       if (!getSystemService(KeyguardManager.class).isDeviceSecure()) {
                           state.setText("Set a secure Android screen lock first");
@@ -532,7 +558,7 @@ jobs:
               protected void onPause(){if(visible==this){visible=null;live=null;}super.onPause();}
               protected void onResume() {
                   super.onResume();
-                  visible=this;live=readingView;
+                  visible=this;live=readingView;diagnostics();
                   Intent b=registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
                   if(b!=null)readingView.setText(reading(b,100*b.getIntExtra("level",0)/Math.max(1,b.getIntExtra("scale",100))));
                   state.setText(Monitor.running ? "Monitoring active" : "Monitoring off");
@@ -670,16 +696,17 @@ jobs:
               static boolean demo;
               static Context app;
               static void show(Context c, String s, boolean test) {
-                  if (!Main.prefs(c).getBoolean("glyph",false)) return;
+                  if (!Main.prefs(c).getBoolean("glyph",true)) return;
                   app=c.getApplicationContext(); number=s; demo=test;
                   try {
                       if(gm!=null) { if(bound) draw(); return; }
+                      if(test)Main.note(app,"rear","Connecting to Nothing OS");
                       final GlyphMatrixManager m=GlyphMatrixManager.getInstance(app);
                       gm=m;
                       m.init(new GlyphMatrixManager.Callback(){
                           public void onServiceConnected(ComponentName n) {
                               if(gm!=m) return;
-                              try { m.register(Glyph.DEVICE_23112); bound=true; draw(); }
+                              try { m.register(Glyph.DEVICE_23112); bound=true; draw(); if(demo) Main.note(app,"rear","Frame sent • check rear display"); }
                               catch(Exception | LinkageError e){ fail(); }
                           }
                           public void onServiceDisconnected(ComponentName n){ if(gm==m) bound=false; }
@@ -688,6 +715,7 @@ jobs:
                   } catch(Exception | LinkageError e){ fail(); }
               }
               static void fail(){
+                  if(demo)Main.note(app,"rear",bound?"Frame failed":"No connection • check Glyph lights and OS");
                   if(demo) Toast.makeText(app,"Glyph unavailable. Check Nothing OS and Glyph settings.",Toast.LENGTH_LONG).show();
                   close();
               }
@@ -725,6 +753,14 @@ jobs:
           unzip -p LastPercent/app/glyph.aar classes.jar > glyph.jar
           javap -classpath glyph.jar com.nothing.ketchum.GlyphMatrixManager
           jar tf glyph.jar | grep -E 'Glyph(MatrixManager|[.])'
+      - name: Bundle offline Hindi prompts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y espeak-ng
+          cd LastPercent/app/src/main/res/raw
+          espeak-ng -v hi -s 145 -w preview.wav 'यह बैटरी अलर्ट का टेस्ट है।'
+          espeak-ng -v hi -s 145 -w low.wav 'बैटरी कम है। चार्जर लगाएँ।'
+          espeak-ng -v hi -s 145 -w charged.wav 'चार्जिंग लक्ष्य पूरा हुआ।'
       - name: Build and verify
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
@@ -744,3 +780,44 @@ jobs:
           path: LastPercent.apk
           if-no-files-found: error
           retention-days: 7
+      - name: Install and test on Android 33 emulator
+        timeout-minutes: 9
+        run: |
+          export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          sudo setfacl -m u:"$(id -un)":rw /dev/kvm || sudo chown "$(id -un)" /dev/kvm
+          sdkmanager "emulator" "system-images;android-33;default;x86_64"
+          echo no | avdmanager create avd -n phone -k "system-images;android-33;default;x86_64" -d pixel_5
+          emulator -avd phone -no-window -no-snapshot -no-audio -gpu swiftshader_indirect -no-boot-anim >emulator.log 2>&1 &
+          trap 'adb logcat -d -b crash | tail -60; tail -15 emulator.log; adb emu kill || true' EXIT
+          timeout 150 adb wait-for-device
+          for x in {1..90}; do if adb shell getprop sys.boot_completed | grep -q 1; then break; fi; sleep 2; done
+          adb shell input keyevent 82
+          adb install -g LastPercent.apk
+          adb shell am start -W -n dev.batteryalert.lastpercent/.Main
+          sleep 3
+          cat > test.py <<'PY'
+          import subprocess as sp, re, time, xml.etree.ElementTree as ET
+          def tap(name):
+              for attempt in range(4):
+                  sp.run(['adb','shell','uiautomator','dump','/sdcard/test.xml'])
+                  xml=sp.check_output(['adb','exec-out','cat','/sdcard/test.xml'])
+                  nodes=list(ET.fromstring(xml).iter('node'))
+                  labels=[n.get('text') for n in nodes if n.get('text')]
+                  print(labels,flush=True)
+                  for n in nodes:
+                      if n.get('text','').lower()!=name.lower():continue
+                      if name=='Emergency': assert sum(b.get('class')=='android.widget.Button' for b in nodes)==1
+                      x,y,r,b=map(int,re.findall(r'\d+',n.get('bounds')))
+                      sp.check_call(['adb','shell','input','tap',str((x+r)//2),str((y+b)//2)])
+                      time.sleep(1.5)
+                      return
+                  time.sleep(1)
+              raise Exception(name)
+          tap('Test beep')
+          tap('Test Hindi voice')
+          tap('Test countdown')
+          tap('Emergency')
+          tap('Test beep')
+          print('Countdown and Emergency navigation passed')
+          PY
+          python3 test.py
