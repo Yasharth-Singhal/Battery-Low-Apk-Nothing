@@ -781,16 +781,20 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Install and test on Android 33 emulator
-        timeout-minutes: 9
+        timeout-minutes: 4
         run: |
           export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           sudo setfacl -m u:"$(id -un)":rw /dev/kvm || sudo chown "$(id -un)" /dev/kvm
           sdkmanager "emulator" "system-images;android-33;default;x86_64"
           echo no | avdmanager create avd -n phone -k "system-images;android-33;default;x86_64" -d pixel_5
-          emulator -avd phone -no-window -no-snapshot -no-audio -gpu swiftshader_indirect -no-boot-anim >emulator.log 2>&1 &
-          trap 'adb logcat -d -b crash | tail -60; tail -15 emulator.log; adb emu kill || true' EXIT
-          timeout 150 adb wait-for-device
-          for x in {1..90}; do if adb shell getprop sys.boot_completed | grep -q 1; then break; fi; sleep 2; done
+          adb start-server
+          emulator -avd phone -port 5554 -no-window -no-snapshot -noaudio -gpu swiftshader -no-boot-anim -no-metrics -no-skin -camera-back none -camera-front none -memory 2048 >emulator.log 2>&1 &
+          ep=$!
+          export ANDROID_SERIAL=emulator-5554
+          trap 'tail -40 emulator.log; timeout -k 1 4 adb logcat -d -b crash | tail -30 || true; kill $ep || true' EXIT
+          for i in {1..40}; do kill -0 $ep || exit 1; if adb devices | grep -q '5554.*device'; then break; fi; sleep 2; done
+          timeout -k 2 10 adb wait-for-device
+          for x in {1..90}; do if timeout -k 1 3 adb shell getprop sys.boot_completed | grep -q 1; then break; fi; sleep 2; done
           adb shell input keyevent 82
           adb install -g LastPercent.apk
           adb shell am start -W -n dev.batteryalert.lastpercent/.Main
