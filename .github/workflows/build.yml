@@ -324,7 +324,7 @@ jobs:
               TextView results;
               void diagnostics(){
                   if(results==null)return;
-                  results.setText("Glyph  •  "+prefs(this).getString("rear","Not tested")+"\\nSound  •  "+prefs(this).getString("soundResult","Not tested"));
+                  results.setText("Last battery alert  •  "+prefs(this).getString("lastAlert","None yet")+"\\nGlyph  •  "+prefs(this).getString("rear","Not tested")+"\\nSound  •  "+prefs(this).getString("soundResult","Not tested"));
               }
               static void play(Context c, int id, int seconds, int volume){
                   output(c,id,seconds,volume,true,prefs(c).getBoolean("hindi",true),false);
@@ -413,6 +413,7 @@ jobs:
                   if(!test){end(c,3);end(c,2);}
                   if(test||stage==2)begin(c,n,id,seconds,pct);
                   manager(c).notify(id, n.build());
+                  if(!test)note(c,"lastAlert",pct+"% at "+java.text.DateFormat.getDateTimeInstance().format(new java.util.Date()));
                   play(c, id, Math.min(prefs(c).getBoolean("hindi",true)?Math.max(1,seconds-4):seconds, get(c,"ring",3)), get(c,"volume",65));
               }
               int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
@@ -492,7 +493,7 @@ jobs:
                   readingView=label("",15);
                   readingView.setGravity(Gravity.CENTER);
                   button("Start monitoring",v->{if(saveSettings())runAction(1);});
-                  button("Test countdown",v->{if(saveSettings())runAction(2);});
+                  button("Preview only",v->{if(saveSettings())runAction(2);});
                   label("QUICK CHECKS  •  MEDIA VOLUME",14).setTextColor(0xffff716b);
                   button("Test beep",v->probe(false));
                   button("Test Hindi voice",v->probe(true));
@@ -509,6 +510,7 @@ jobs:
                   });
                   results=label("",14);diagnostics();
                   button("Battery history",v->history());
+                  button("Check background battery access",v->startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:"+getPackageName()))));
                   option("boot","Resume monitoring after reboot",true);
                   option("glyph","Glyph Matrix countdown • Phone (3)",true);
                   option("hindi","Hindi voice • included offline",true);
@@ -528,7 +530,7 @@ jobs:
                   button("Use default chime",v->sound(""));
                   label("Sliders apply on Save. Switches apply immediately. Tap a countdown notification for the full screen. History keeps the last 100 changes on this phone.",14);
                   button("Save & start monitoring", v -> { if (saveSettings()) runAction(1); });
-                  button("Save & test countdown", v -> { if (saveSettings()) runAction(2); });
+                  button("Save & preview only", v -> { if (saveSettings()) runAction(2); });
                   button("End test", v -> { end(this,3); });
                   button("Restore defaults", v -> {
                       target.setProgress(80);early.setProgress(5); timer.setProgress(3); critical.setProgress(1);
@@ -572,7 +574,7 @@ jobs:
                   visible=this;live=readingView;diagnostics();
                   Intent b=registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
                   if(b!=null)readingView.setText(reading(b,100*b.getIntExtra("level",0)/Math.max(1,b.getIntExtra("scale",100))));
-                  state.setText(Monitor.running ? "Monitoring active" : "Monitoring off");
+                  state.setText(Monitor.running ? "Monitoring active" : "Monitoring OFF • tap Start monitoring for real alerts");
               }
               void runAction(int action) {
                   if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(PERM) != 0) {
@@ -629,7 +631,7 @@ jobs:
                   public void onCreate() {
                       super.onCreate();
                       channels(this);
-                      startForeground(1, message(this, STATUS).setOngoing(true)
+                      startForeground(1, message(this, STATUS).setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE).setOngoing(true)
                           .setContentTitle("Battery monitor active")
                           .setContentText("Tap to test or stop warnings").build());
                       registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
@@ -840,7 +842,7 @@ jobs:
           def sh(*args):
               return sp.check_output(['adb','shell',*args],text=True,timeout=15)
           def notif(text, present=True):
-              for _ in range(10):
+              for _ in range(26):
                   output=sh('dumpsys','notification','--noredact').split('Historical notifications')[0].split('Archive (')[0]
                   if (text in output)==present:
                       print('OK notification',text,present,flush=True)
@@ -860,8 +862,9 @@ jobs:
           progress('chime')
           tap('Test Hindi voice')
           progress('preview')
-          tap('Test countdown')
+          tap('Preview only')
           tap('Emergency')
+          battery('unplug')
           tap('Start monitoring')
           notif('Battery monitor active')
           sh('input','keyevent','KEYCODE_HOME')
