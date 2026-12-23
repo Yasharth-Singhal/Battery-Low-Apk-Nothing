@@ -41,8 +41,8 @@ jobs:
                   applicationId 'dev.batteryalert.lastpercent'
                   minSdk 33
                   targetSdk 35
-                  versionCode 7
-                  versionName '2.1'
+                  versionCode 8
+                  versionName '2.2'
               }
           }
           `);
@@ -372,6 +372,16 @@ jobs:
                       p.setOnCompletionListener(m->done.run());
                       p.setOnErrorListener((m,w,e)->{note(c,"soundResult","Playback error "+w);done.run();return true;});
                       p.start();
+                      handler.postDelayed(()->{
+                          if(tone!=p)return;
+                          try{
+                              int pos=p.getCurrentPosition();
+                              String kind=c.getResources().getResourceEntryName(res);
+                              String msg=kind+(pos>0?" advanced ":" stalled ")+pos+" ms";
+                              android.util.Log.i("LastPercent",msg);
+                              note(c,"soundResult",msg+" • "+(attr.getUsage()==AudioAttributes.USAGE_MEDIA?"media":"notification"));
+                          }catch(RuntimeException ignored){}
+                      },550);
                       handler.postDelayed(done,duration);
                   }catch(RuntimeException ex){
                       silence(id);
@@ -481,6 +491,7 @@ jobs:
                   state.setTextColor(0xffff716b);
                   readingView=label("",15);
                   readingView.setGravity(Gravity.CENTER);
+                  button("Start monitoring",v->{if(saveSettings())runAction(1);});
                   button("Test countdown",v->{if(saveSettings())runAction(2);});
                   label("QUICK CHECKS  •  MEDIA VOLUME",14).setTextColor(0xffff716b);
                   button("Test beep",v->probe(false));
@@ -692,11 +703,12 @@ jobs:
           final class Matrix {
               static GlyphMatrixManager gm;
               static boolean bound;
+              static long retryAt;
               static String number;
               static boolean demo;
               static Context app;
               static void show(Context c, String s, boolean test) {
-                  if (!Main.prefs(c).getBoolean("glyph",true)) return;
+                  if (!Main.prefs(c).getBoolean("glyph",true) || SystemClock.elapsedRealtime()<retryAt) return;
                   app=c.getApplicationContext(); number=s; demo=test;
                   try {
                       if(gm!=null) { if(bound) draw(); return; }
@@ -715,6 +727,7 @@ jobs:
                   } catch(Exception | LinkageError e){ fail(); }
               }
               static void fail(){
+                  retryAt=SystemClock.elapsedRealtime()+12000;
                   if(demo)Main.note(app,"rear",bound?"Frame failed":"No connection • check Glyph lights and OS");
                   if(demo) Toast.makeText(app,"Glyph unavailable. Check Nothing OS and Glyph settings.",Toast.LENGTH_LONG).show();
                   close();
@@ -781,7 +794,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Install and test on Android 33 emulator
-        timeout-minutes: 4
+        timeout-minutes: 7
         run: |
           export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           sudo setfacl -m u:"$(id -un)":rw /dev/kvm || sudo chown "$(id -un)" /dev/kvm
@@ -824,11 +837,55 @@ jobs:
                       return
                   time.sleep(1)
               raise Exception(name)
+          def sh(*args):
+              return sp.check_output(['adb','shell',*args],text=True,timeout=15)
+          def notif(text, present=True):
+              for _ in range(10):
+                  output=sh('dumpsys','notification','--noredact').split('Historical notifications')[0].split('Archive (')[0]
+                  if (text in output)==present:
+                      print('OK notification',text,present,flush=True)
+                      return
+                  time.sleep(.6)
+              print([s[:160] for s in output.splitlines() if 'android.title=' in s])
+              raise Exception('Notification assertion '+text)
+          def progress(kind):
+              logs=sp.check_output(['adb','logcat','-d','-s','LastPercent:I'],text=True)
+              print(logs[-650:],flush=True)
+              assert kind+' advanced' in logs,kind
+          def battery(*args):
+              sh('dumpsys','battery',*args)
+              time.sleep(1.4)
+          sh('input','keyevent','KEYCODE_VOLUME_UP')
           tap('Test beep')
+          progress('chime')
           tap('Test Hindi voice')
+          progress('preview')
           tap('Test countdown')
           tap('Emergency')
-          tap('Test beep')
-          print('Countdown and Emergency navigation passed')
+          tap('Start monitoring')
+          notif('Battery monitor active')
+          sh('input','keyevent','KEYCODE_HOME')
+          battery('unplug')
+          battery('set','level','5')
+          notif('5% battery left')
+          battery('set','level','3')
+          notif('3% left')
+          time.sleep(4)
+          progress('low')
+          battery('set','level','1')
+          notif('1% battery left')
+          battery('set','ac','1')
+          notif('1% battery left',False)
+          battery('set','level','80')
+          notif('Charge target reached')
+          battery('set','level','10')
+          battery('unplug')
+          sh('am','start','-W','-n','dev.batteryalert.lastpercent/.Main')
+          time.sleep(2)
+          battery('set','level','3')
+          tap('Emergency')
+          battery('set','ac','1')
+          battery('reset')
+          print('PASS playback, preview, background thresholds, charger reset, charge target and foreground Emergency')
           PY
           python3 test.py
